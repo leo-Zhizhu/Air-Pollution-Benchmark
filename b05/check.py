@@ -19,7 +19,7 @@ from .models import (
     normalize,
     seasonal,
 )
-from .run import fingerprints, read
+from .run import fingerprints, metrics, read
 
 
 def replay(h, modeldir, run):
@@ -128,6 +128,21 @@ def country_sensitivity(error):
     )
 
 
+def historical_check(db, directory):
+    """Earlier reference-only comparison with a shorter, five-year input."""
+    x, _ = read(db, "PM2.5", 2011, 2015)
+    y, _ = read(db, "PM2.5", 2016, 2020)
+    np.testing.assert_array_equal(x.index, y.index)
+    rows = []
+    for n in (1, 3, 5):
+        mae, rmse, _ = metrics(y.values, seasonal(x.values, n))
+        for i in range(5):
+            rows.append([n, i + 2016, mae[i], rmse[i]])
+    pd.DataFrame(rows, columns=["years_used", "target_year", "mae", "rmse"]).to_csv(
+        directory / "earlier_references.csv", index=False
+    )
+
+
 def run(data, results):
     torch.set_num_threads(2)
     torch.use_deterministic_algorithms(True)
@@ -143,16 +158,33 @@ def run(data, results):
         )
         table.columns = [f"{y}_{m}" for m, y in table.columns]
         table = table.reindex(list(FIXED + LEARNED)).reset_index()
+        runs = json.loads(f.read_text())["runs"]
+        counts = {r["model"]: r.get("trainable") for r in runs}
+        table["neural_trainable"] = table.method.map(counts).astype("Int64")
+        table["neural_trainable_pct"] = table.neural_trainable.where(
+            table.neural_trainable.isna(), 100
+        )
+        table["unit"] = "ug m-3"
+        table["cities"] = len(err)
         table.insert(0, "pollutant", folder.name)
         table.insert(0, "spatial", spatial)
         tables.append(table)
         if folder.name == "PM2.5":
+            historical_check(data / f"{spatial}.sqlite", folder)
             country_sensitivity(err).to_csv(
                 folder / "geography.csv", float_format="%.8g", index_label="method"
             )
     merged = pd.concat(tables, ignore_index=True)
     merged[
-        ["spatial", "pollutant", "method"]
+        [
+            "spatial",
+            "pollutant",
+            "unit",
+            "cities",
+            "method",
+            "neural_trainable",
+            "neural_trainable_pct",
+        ]
         + [f"{y}_{m}" for y in (2021, 2023, 2025) for m in ("mae", "rmse")]
     ].to_csv(results / "table_b05.csv", index=False, float_format="%.6f")
 
