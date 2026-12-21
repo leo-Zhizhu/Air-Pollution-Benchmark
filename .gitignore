@@ -16,3 +16,5 @@ __pycache__/
 *.xlsx
 *.pdf
 *.docx
+.ruff_cache/
+*.npy
